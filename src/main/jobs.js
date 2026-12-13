@@ -193,7 +193,7 @@ class Queue extends EventEmitter {
       mode: job.mode,
       res: job.res,
       audioFormat: job.audioFormat,
-      subs: job.subs,
+      subs: null, // subtitles are fetched in their own step after the video, so they can't block it
       outDir: workOut,
       tempDir,
       template: job.template || s.template,
@@ -300,6 +300,16 @@ class Queue extends EventEmitter {
         this.pump();
         return;
       }
+      let warning = '';
+      const wantSubs = job.subs && job.subs.langs && job.subs.langs.length && (job.subs.save || job.subs.embed);
+      if (wantSubs) {
+        try {
+          warning = await this.addSubtitles(job, finalPath, workOut, tempDir);
+        } catch (e) {
+          if (job._stopReason) { delete job._stopReason; this.pump(); return; }
+          warning = `Subtitles skipped: ${friendlyError(e.message)}`;
+        }
+      }
       try {
         finalPath = moveResults(workOut, job.outDir, finalPath);
       } catch (e) {
@@ -310,7 +320,7 @@ class Queue extends EventEmitter {
       this.cleanWork(job);
       let size = 0;
       try { size = fs.statSync(finalPath).size; } catch { /* */ }
-      this.update(job, { status: 'done', progress: 1, convertProgress: null, stage: 'Done', filePath: finalPath, size, speed: 0, eta: null, finishedAt: Date.now() });
+      this.update(job, { status: 'done', progress: 1, convertProgress: null, stage: 'Done', filePath: finalPath, size, speed: 0, eta: null, finishedAt: Date.now(), warning });
       this.emit('done', job);
       this.pump();
     });
@@ -341,6 +351,102 @@ class Queue extends EventEmitter {
       eta: num(eta),
       size: isVideoPart || hasBoth ? T : job.size,
     }, { quiet: true });
+  }
+
+  // Run yt-dlp once more for subtitles only, next to the finished video. Short timeouts and a pause
+  // between requests (YouTube rate-limits caption downloads). A failure here never costs the video.
+  runYtdlp(job, args, timeoutMs) {
+    const p = this.engine.paths();
+    return new Promise((resolve, reject) => {
+      const c = spawn(p.ytdlp, args, { windowsHide: true, detached: !IS_WIN, env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' } });
+      this.procs.set(job.id, c);
+      let out = ''; let last = Date.now();
+      const onData = (d) => { out = (out + d).slice(-6000); last = Date.now(); };
+      c.stdout.on('data', onData);
+      c.stderr.on('data', onData);
+      const dog = setInterval(() => { if (Date.now() - last > timeoutMs) { out += '\nERROR: timed out'; killTree(c); } }, 5000);
+      c.on('error', (e) => { clearInterval(dog); reject(e); });
+      c.on('close', (code) => {
+        clearInterval(dog);
+        this.procs.delete(job.id);
+        if (job._stopReason) return reject(new Error('stopped'));
+        if (code === 0) return resolve(out);
+        const err = out.split(/\r?\n/).filter((l) => /ERROR/.test(l)).pop() || out.trim().split(/\r?\n/).pop() || `exit ${code}`;
+        return reject(new Error(err));
+      });
+    });
+  }
+
+  async addSubtitles(job, videoPath, workOut, tempDir) {
+    const p = this.engine.paths();
+    const s = this.store.settings;
+    const subs = job.subs;
+    this.update(job, { stage: 'Getting subtitles', progress: Math.max(job.progress, 0.97) });
+    const rel = path.relative(workOut, videoPath);
+    const base = rel.slice(0, -path.extname(rel).length).replace(/%/g, '%%');
+    const args = ['--skip-download', '--no-playlist', '--no-warnings', '--encoding', 'utf-8',
+      '--ffmpeg-location', p.ffmpegDir, '--js-runtimes', `deno:${p.deno}`,
+      '--sub-langs', subs.langs.join(','), '--convert-subs', 'srt', '--sleep-subtitles', '2',
+      '--retries', '3', '--extractor-retries', '2', '--socket-timeout', '20',
+      '-P', `home:${workOut}`, '-P', `temp:${tempDir}`, '-o', `${base}.%(ext)s`];
+    args.push('--write-subs');
+    if (subs.auto) args.push('--write-auto-subs');
+    if (s.cookiesBrowser && s.cookiesBrowser !== 'none') args.push('--cookies-from-browser', s.cookiesBrowser);
+    args.push('--', job.url);
+    await this.runYtdlp(job, args, 60000);
+
+    // Collect the .srt files yt-dlp wrote for this video. "Title.en-orig.srt" becomes "Title.en.srt".
+    const dir = path.dirname(videoPath);
+    const stem = path.basename(videoPath, path.extname(videoPath));
+    const srts = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith(`${stem}.`) || !/\.srt$/i.test(f)) continue;
+      let full = path.join(dir, f);
+      const lang = f.slice(stem.length + 1, -4);
+      const clean = lang.replace(/-orig$/, '');
+      if (clean !== lang && !fs.existsSync(path.join(dir, `${stem}.${clean}.srt`))) {
+        const to = path.join(dir, `${stem}.${clean}.srt`);
+        fs.renameSync(full, to);
+        full = to;
+      }
+      srts.push({ file: full, lang: clean });
+    }
+    if (!srts.length) return 'No subtitles in that language for this video';
+    if (subs.embed && job.mode !== 'audio') {
+      this.update(job, { stage: 'Embedding subtitles' });
+      await this.embedSubs(job, videoPath, srts);
+      if (!subs.save) srts.forEach((x) => fs.rmSync(x.file, { force: true }));
+    }
+    return '';
+  }
+
+  embedSubs(job, videoPath, srts) {
+    const { ffmpeg } = this.engine.paths();
+    const ISO3 = { en: 'eng', fr: 'fra', ar: 'ara', es: 'spa', de: 'deu', it: 'ita', pt: 'por', ru: 'rus', ja: 'jpn', ko: 'kor', zh: 'zho', tr: 'tur', nl: 'nld', hi: 'hin', pl: 'pol', sv: 'swe', id: 'ind' };
+    const isMp4 = /\.(mp4|m4v|mov)$/i.test(videoPath);
+    const tmp = videoPath.replace(/(\.[^.]+)$/, '.subs$1');
+    const args = ['-hide_banner', '-y', '-nostdin', '-i', videoPath];
+    srts.forEach((x) => args.push('-i', x.file));
+    args.push('-map', '0:v?', '-map', '0:a?');
+    srts.forEach((_, i) => args.push('-map', `${i + 1}:0`));
+    args.push('-c', 'copy', '-c:s', isMp4 ? 'mov_text' : 'srt');
+    srts.forEach((x, i) => args.push(`-metadata:s:s:${i}`, `language=${ISO3[x.lang.split('-')[0]] || x.lang}`));
+    if (isMp4) args.push('-movflags', '+faststart');
+    args.push(tmp);
+    return new Promise((resolve, reject) => {
+      const c = spawn(ffmpeg, args, { windowsHide: true });
+      this.procs.set(job.id, c);
+      let err = '';
+      c.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
+      c.on('error', reject);
+      c.on('close', (code) => {
+        this.procs.delete(job.id);
+        if (code !== 0) { fs.rmSync(tmp, { force: true }); return reject(new Error(err.trim().split(/\r?\n/).pop() || 'embedding failed')); }
+        fs.rmSync(videoPath, { force: true });
+        fs.renameSync(tmp, videoPath);
+        return resolve();
+      });
+    });
   }
 
   probe(file) {

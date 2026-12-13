@@ -53,10 +53,10 @@ function ensureStartMenuShortcut() {
   if (process.platform !== 'win32' || !app.isPackaged) return;
   try {
     const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'ReelGrab.lnk');
-    const want = { target: process.execPath, cwd: path.dirname(process.execPath), appUserModelId: 'com.faizvfx.reelgrab', icon: process.execPath, iconIndex: 0, description: 'Video downloader and converter' };
+    const want = { target: process.execPath, cwd: path.dirname(process.execPath), appUserModelId: 'com.faizvfx.reelgrab', icon: windowIcon(), iconIndex: 0, description: 'Video downloader and converter' };
     let current = null;
     try { current = shell.readShortcutLink(lnk); } catch { /* none yet */ }
-    if (!current || current.target !== want.target || current.appUserModelId !== want.appUserModelId) {
+    if (!current || current.target !== want.target || current.appUserModelId !== want.appUserModelId || current.icon !== want.icon) {
       shell.writeShortcutLink(lnk, current ? 'replace' : 'create', want);
     }
   } catch { /* not critical */ }
@@ -86,7 +86,9 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   if (process.platform === 'win32') {
     try {
-      win.setAppDetails({ appId: 'com.faizvfx.reelgrab', appIconPath: process.execPath, appIconIndex: 0, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'ReelGrab' });
+      // Point the taskbar at the .ico file, not the .exe: Windows caches exe icons by path, so an
+      // exe updated in place keeps showing its old icon. A different file path skips that cache.
+      win.setAppDetails({ appId: 'com.faizvfx.reelgrab', appIconPath: windowIcon(), appIconIndex: 0, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'ReelGrab' });
     } catch { /* older Windows */ }
   }
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));

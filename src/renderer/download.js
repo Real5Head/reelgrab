@@ -93,7 +93,7 @@
       barCls = 'convert';
       line = `<b class="tnum">${pct}%</b><span>${esc(j.stage)}</span>${j.eta ? `<span class="tnum">${RG.fmtEta(j.eta)}</span>` : ''}`;
     } else if (j.status === 'paused') { barCls = 'paused'; line = `<span>${esc(j.stage || 'Paused')}</span>${pct ? `<span class="tnum">${pct}%</span>` : ''}`; }
-    else if (j.status === 'done') { barCls = 'done'; line = `<span class="okc">${icon('check', 14)}Saved</span>${j.size ? `<span class="tnum">${RG.fmtBytes(j.size)}</span>` : ''}<span title="${esc(j.filePath)}" style="overflow:hidden;text-overflow:ellipsis">${esc((j.filePath || '').split(/[\\/]/).pop())}</span>`; }
+    else if (j.status === 'done') { barCls = 'done'; line = `<span class="okc">${icon('check', 14)}Saved</span>${j.warning ? `<span class="chip warn" title="${esc(j.warning)}">${icon('captions', 12)}${esc(j.warning.length > 48 ? `${j.warning.slice(0, 46)}…` : j.warning)}</span>` : ''}${j.size ? `<span class="tnum">${RG.fmtBytes(j.size)}</span>` : ''}<span title="${esc(j.filePath)}" style="overflow:hidden;text-overflow:ellipsis">${esc((j.filePath || '').split(/[\\/]/).pop())}</span>`; }
     else if (j.status === 'error') { barCls = 'err'; width = 100; line = `<span class="e">${esc(j.error || 'Failed')}</span>`; }
     else if (j.status === 'canceled') { barCls = 'paused'; width = 0; line = '<span>Canceled</span>'; }
     return { barCls, width, line };

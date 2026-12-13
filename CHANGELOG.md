@@ -1,5 +1,10 @@
 # ReelGrab changelog
 
+## 1.2.2
+- **Subtitles can't break a download any more.** The video downloads first, then subtitles are fetched in their own step and added to it. If YouTube refuses them, you still get the video with a note saying why.
+- Subtitle files are named cleanly (Title.en.srt), and embedded tracks are tagged with their language.
+- **Taskbar icon:** uses the new orange icon instead of the old cached one.
+
 ## 1.2.1
 - **Subtitles:** the list only shows tracks the video really has, and starts on Off. Auto captions use the original track, so they no longer hang. A download that stops responding now ends with a clear message instead of spinning forever.
 - **Target size:** new 20 MB option, an Off button, and a Custom field to type any size.
