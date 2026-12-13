@@ -1,0 +1,35 @@
+# Push a tag like v1.2.2 and GitHub builds ReelGrab on Windows and publishes the release.
+# The app checks these releases for updates.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Check version matches tag
+        shell: bash
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "package.json is $v but tag is ${GITHUB_REF_NAME}"; exit 1; }
+      - name: Build release files
+        run: node release.js --dry
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          d=release/v$v
+          gh release create "$GITHUB_REF_NAME" "$d/update.json" "$d/reelgrab-$v.asar" "$d/ReelGrab-$v-win-x64.zip" \
+            --title "ReelGrab $v" --notes-file "$d/notes.md" --latest

@@ -1,0 +1,21 @@
+{
+  "name": "reelgrab",
+  "productName": "ReelGrab",
+  "version": "1.2.1",
+  "description": "Downie-style video downloader for Windows",
+  "main": "src/boot.js",
+  "author": "Faiz VFX",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/formats.test.js"
+  },
+  "dependencies": {
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.7.0",
+    "resedit": "^3.1.1"
+  }
+}
