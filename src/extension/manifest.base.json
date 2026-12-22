@@ -2,12 +2,28 @@
   "manifest_version": 3,
   "name": "ReelGrab",
   "version": "0.0.0",
-  "description": "Send videos to the ReelGrab app: one click, right-click menu, or the button under YouTube videos.",
-  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
-  "action": { "default_title": "ReelGrab", "default_popup": "popup.html", "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png" } },
-  "permissions": ["contextMenus", "activeTab", "alarms", "storage"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "content_scripts": [
-    { "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*"], "js": ["youtube.js"], "css": ["youtube.css"], "run_at": "document_idle" }
+  "description": "Send videos to the ReelGrab app from the toolbar button or the right-click menu.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "ReelGrab",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "activeTab",
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
   ]
 }

@@ -1,5 +1,8 @@
 # ReelGrab changelog
 
+## 1.3.1
+- **Browser extension:** the ReelGrab button on YouTube pages is gone. The extension now only works from its toolbar button (and the right-click menu), so it never adds anything to the sites you visit. Brave, Chrome and Edge pick up the change by themselves. Firefox needs the new add-on file signed once (extension 1.1.0).
+
 ## 1.3.0
 - **New look.** Tabs at the top, a big link box, and your queue as a grid of thumbnails with progress drawn right on the picture. Hover a finished video to play it, open its folder or send it to Convert. New font (Geist).
 - **Full bitrate control.** Every file can use Quality (a CRF number), Bitrate (Mbps with a slider, peak, CBR and 2-pass) or File size (8 to 100 MB or any size you type). Audio bitrate, WAV bit depth and image quality are adjustable too.

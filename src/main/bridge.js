@@ -13,10 +13,10 @@ const zlib = require('zlib');
 
 const PORT = 47815;
 const EXT_SRC = path.join(__dirname, '..', 'extension');
-const EXT_FILES = ['bg.js', 'popup.html', 'popup.css', 'popup.js', 'youtube.js', 'youtube.css', 'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png', 'icons/icon128.png'];
+const EXT_FILES = ['bg.js', 'popup.html', 'popup.css', 'popup.js', 'icons/icon16.png', 'icons/icon32.png', 'icons/icon48.png', 'icons/icon128.png'];
 const FIREFOX_ID = 'reelgrab@faizvfx.com';
 // The extension has its own version, bumped only when its code changes, so Firefox users re-sign only then.
-const EXT_VERSION = '1.0.0';
+const EXT_VERSION = '1.1.0';
 
 function manifestFor(target, version) {
   const m = JSON.parse(fs.readFileSync(path.join(EXT_SRC, 'manifest.base.json'), 'utf8'));

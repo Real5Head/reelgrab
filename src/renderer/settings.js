@@ -145,9 +145,8 @@
       }).join('');
       return sect('Browser extension', 'puzzle', `${rows}`)
         + sect('What it adds', 'info', [
-          row('A ReelGrab button under YouTube videos and Shorts', 'Opens the download window with that video, like pasting the link.'),
+          row('Toolbar button', 'Pin it from the puzzle menu, then click it on any video page: Download opens the quality window, Quick download uses your defaults.'),
           row('Right-click any link or page', '“Download with ReelGrab…” or “Quick download” with your default settings.'),
-          row('Toolbar button', 'Pin it from the puzzle menu. Works on any site ReelGrab supports.'),
           row('If ReelGrab is closed', 'The browser opens it. Nothing leaves your PC: the extension talks only to ReelGrab on this computer.'),
         ].join(''))
         + (st.listening ? '' : `<div class="notice warn">${icon('alert', 16)}<div>ReelGrab couldn't open its local port ${st.port}. Another program may be using it. Restart ReelGrab.</div></div>`);
