@@ -440,7 +440,7 @@
   async function save() {
     const trimOn = !ed.isImage && (ed.trim.start > 0.05 || ed.trim.end < ed.dur - 0.05);
     const crop = ed.crop && (ed.crop.w < 0.995 || ed.crop.h < 0.995) ? ed.crop : null;
-    const patch = { trim: trimOn ? { start: ed.trim.start, end: ed.trim.end } : null, crop, rotate: ed.rotate, flipH: ed.flipH, flipV: ed.flipV };
+    const patch = { trim: trimOn ? { start: ed.trim.start, end: ed.trim.end } : null, crop, rotate: ed.rotate, flipH: ed.flipH, flipV: ed.flipV, ...(crop ? { cropAspect: '' } : {}) };
     await api.convertOptions(ed.item.id, patch);
     if (ed.applyAll) {
       const others = S.converts.filter((x) => x.id !== ed.item.id && x.opts && x.info && x.info.kind !== 'audio' && !['converting', 'queued'].includes(x.status));

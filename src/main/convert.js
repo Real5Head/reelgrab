@@ -148,7 +148,11 @@ class ConvertQueue extends EventEmitter {
       const preset = defaultPresetFor(kind, kind === 'audio' ? s.convertAudioPreset : kind === 'image' ? s.convertImagePreset : s.convertPreset);
       const opts = {
         preset,
-        quality: s.convertQuality || 'high',
+        rate: { ...(s.convertRate || { mode: 'crf' }) }, // crf left empty = the codec's own default
+        audioKbps: 0,
+        imgQuality: 0,
+        bitDepth: 0,
+        cropAspect: '',
         resize: 0,
         fps: 0,
         targetMB: 0,
@@ -252,6 +256,10 @@ class ConvertQueue extends EventEmitter {
     const item = this.get(id);
     if (!item || !item.opts) return null;
     const opts = { ...item.opts, ...patch };
+    // A CRF number means different things per codec (H.264 18 ≈ AV1 30): reset it when the codec changes.
+    if (patch.preset && patch.preset !== item.opts.preset && !patch.rate && opts.rate && opts.rate.mode === 'crf'
+      && presetById(patch.preset).codec !== presetById(item.opts.preset).codec) opts.rate = { mode: 'crf', ...(opts.rate.step ? { step: opts.rate.step } : {}) };
+    if (patch.preset && patch.preset !== item.opts.preset && !('audioKbps' in patch)) opts.audioKbps = 0;
     // Remux can't take filters.
     if (!presetById(opts.preset).filters) Object.assign(opts, { resize: 0, crop: null, rotate: 0, flipH: false, flipV: false, fps: 0 });
     this.update(item, { opts, preset: opts.preset, ...(item.status === 'done' || item.status === 'error' || item.status === 'canceled' ? { status: 'ready', progress: 0, error: '' } : {}) });
@@ -381,6 +389,8 @@ class ConvertQueue extends EventEmitter {
     fs.renameSync(tmp, out);
     let outSize = 0;
     try { outSize = fs.statSync(out).size; } catch { /* */ }
+    // Download -> convert with "keep original" off: the downloaded file goes once the conversion worked.
+    if (item.deleteSource && outSize > 0 && path.resolve(item.path) !== path.resolve(out)) fs.rmSync(item.path, { force: true });
     this.update(item, { status: 'done', progress: 1, output: out, outSize, stage: '', eta: null, finishedAt: Date.now(), tookSec: Math.round((Date.now() - started) / 1000) });
     this.emit('done', item);
     this.pump();

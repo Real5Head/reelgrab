@@ -1,5 +1,15 @@
 # ReelGrab changelog
 
+## 1.3.0
+- **New look.** Tabs at the top, a big link box, and your queue as a grid of thumbnails with progress drawn right on the picture. Hover a finished video to play it, open its folder or send it to Convert. New font (Geist).
+- **Full bitrate control.** Every file can use Quality (a CRF number), Bitrate (Mbps with a slider, peak, CBR and 2-pass) or File size (8 to 100 MB or any size you type). Audio bitrate, WAV bit depth and image quality are adjustable too.
+- **Convert page redesign.** Files as thumbnails, one-click formats, and a settings panel that edits every selected file at once (Ctrl or Shift to select several). New "Crop to" option for 9:16, 1:1, 4:5 and more.
+- **Your own presets.** Save any setup with "Save preset". It shows up as a one-click chip on the Convert page and in the download window. Rename or delete them in Settings > Converter.
+- **Download part of a video.** Set a start and end time in the download window and only that range is downloaded.
+- **Download, then convert.** Pick a preset in the download window and ReelGrab converts the file as soon as it finishes, keeping or deleting the original.
+- **Browser extension for Brave, Firefox, Chrome and Edge.** A ReelGrab button under YouTube videos and Shorts, a right-click "Download with ReelGrab", a toolbar button and Quick download with your defaults. Install and uninstall from Settings > Browser extension.
+- Settings reorganized into sections.
+
 ## 1.2.2
 - **Subtitles can't break a download any more.** The video downloads first, then subtitles are fetched in their own step and added to it. If YouTube refuses them, you still get the video with a note saying why.
 - Subtitle files are named cleanly (Title.en.srt), and embedded tracks are tagged with their language.

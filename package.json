@@ -1,7 +1,7 @@
 {
   "name": "reelgrab",
   "productName": "ReelGrab",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Downie-style video downloader for Windows",
   "main": "src/boot.js",
   "author": "Faiz VFX",

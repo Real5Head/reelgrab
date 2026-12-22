@@ -28,6 +28,9 @@ const DEFAULTS = {
   convertOutMode: 'source', // source | folder
   convertOutDir: '',
   convertConcurrent: 1,
+  convertRate: { mode: 'crf' },
+  userPresets: [], // [{ id, name, base, opts }]
+  extension: { firefoxXpi: '' },
   // App updates
   autoCheckUpdates: true,
   skipVersion: '',

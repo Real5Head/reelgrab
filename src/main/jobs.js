@@ -79,6 +79,14 @@ function moveResults(srcRoot, dstRoot, mainFile) {
   return mainDst;
 }
 
+const clock = (t) => { t = Math.round(t); const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const sec = t % 60; return `${h ? `${h}h` : ''}${String(m).padStart(h ? 2 : 1, '0')}m${String(sec).padStart(2, '0')}s`; };
+// "Title.mp4" -> "Title (clip 1m05s-2m30s).mp4" when only part of the video is downloaded.
+function clipTemplate(tpl, section) {
+  if (!section || !(section.end > section.start)) return tpl;
+  const tag = ` (clip ${clock(section.start)}-${clock(section.end)})`;
+  return /\.%\(ext\)s$/.test(tpl) ? tpl.replace(/\.%\(ext\)s$/, `${tag}.%(ext)s`) : `${tpl}${tag}`;
+}
+
 const STAGE_MAP = [
   [/^\[Merger\]/, 'Merging video and audio'],
   [/^\[ExtractAudio\]/, 'Extracting audio'],
@@ -143,6 +151,8 @@ class Queue extends EventEmitter {
         outDir: s.outDir,
         template: s.template,
         playlistTitle: s.playlistTitle || '',
+        section: s.section || null,
+        convertAfter: s.convertAfter || null,
         status: 'queued',
         stage: 'Waiting',
         progress: 0,
@@ -196,7 +206,8 @@ class Queue extends EventEmitter {
       subs: null, // subtitles are fetched in their own step after the video, so they can't block it
       outDir: workOut,
       tempDir,
-      template: job.template || s.template,
+      template: clipTemplate(job.template || s.template, job.section),
+      section: job.section,
       preferSdr: s.preferSdr,
       embedThumb: job.mode === 'audio' ? true : s.embedThumb,
       cookiesBrowser: s.cookiesBrowser,
@@ -238,6 +249,15 @@ class Queue extends EventEmitter {
       if (state.logs.length > 80) state.logs.shift();
       if (line.startsWith('@@F ')) { state.filePath = line.slice(4).trim(); return; }
       if (line.startsWith('@@P ')) { this.onProgress(job, line.slice(4), state); return; }
+      // Clip downloads go through ffmpeg, which reports time= instead of bytes.
+      if (job.section && /time=\s*\d+:\d+:\d+/.test(line)) {
+        const m = line.match(/time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+        const t = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+        const len = job.section.end - job.section.start;
+        const sp = line.match(/speed=\s*([\d.]+)x/);
+        this.update(job, { status: 'downloading', stage: 'Downloading clip', progress: Math.min(0.97, Math.max(job.progress || 0, t / len)), eta: sp && Number(sp[1]) > 0 ? Math.round((len - t) / Number(sp[1])) : null }, { quiet: true });
+        return;
+      }
       if (/^ERROR:/.test(line)) { state.lastErr = line; return; }
       for (const [re, label] of STAGE_MAP) {
         if (re.test(line)) {

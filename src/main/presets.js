@@ -39,48 +39,95 @@ function defaultPresetFor(kind, wanted) {
   return (list.find((p) => p.id === wanted) || list[0]).id;
 }
 
-const Q = { high: 0, balanced: 1, small: 2 };
+const Q = { high: 0, balanced: 1, small: 2 }; // legacy quality names (items saved before 1.3)
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
 
+// Constant-quality scale per codec (lower = better). Defaults are "visually lossless" for editing.
+const CRF = {
+  h264: { def: 18, min: 0, max: 51 },
+  hevc: { def: 22, min: 0, max: 51 },
+  av1: { def: 30, min: 0, max: 63 },
+  vp9: { def: 32, min: 0, max: 63 },
+};
+const AUDIO_KBPS = { mp3: 320, aac: 256, video_aac: 192, video_opus: 160 };
+
+/**
+ * Rate control for an item: { mode: 'crf', crf } | { mode: 'bitrate', mbps, maxMbps, cbr, twoPass } | { mode: 'size' }.
+ * Older items only carry quality: high | balanced | small, which maps to CRF steps of 4.
+ */
+function rateOf(opts, p) {
+  if (opts.targetMB && p.target) return { mode: 'size' };
+  const r = opts.rate || {};
+  if (r.mode === 'bitrate' && Number(r.mbps) > 0) {
+    return { mode: 'bitrate', mbps: Number(r.mbps), maxMbps: Number(r.maxMbps) || 0, cbr: !!r.cbr, twoPass: !!r.twoPass };
+  }
+  const c = CRF[p.codec] || CRF.h264;
+  let crf = Number(r.crf);
+  if (!(r.crf !== undefined && r.crf !== null && r.crf !== '' && crf >= 0)) crf = c.def + (Number(r.step) || [0, 4, 8][Q[opts.quality] ?? 0]);
+  return { mode: 'crf', crf: clamp(crf, c.min, c.max) };
+}
+
+// Constant quality, per encoder. GPU encoders get the nearest equivalent of the CRF number.
 const VIDEO_ENC = {
   h264: {
-    cpu: (q) => ['-c:v', 'libx264', '-preset', 'medium', '-crf', [18, 22, 26][q], '-pix_fmt', 'yuv420p'],
-    nvenc: (q) => ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', [19, 23, 28][q], '-b:v', '0', '-pix_fmt', 'yuv420p'],
-    qsv: (q) => ['-c:v', 'h264_qsv', '-preset', 'medium', '-global_quality', [20, 24, 29][q], '-pix_fmt', 'nv12'],
-    amf: (q) => ['-c:v', 'h264_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', [18, 22, 27][q], '-qp_p', [20, 24, 29][q], '-pix_fmt', 'nv12'],
-    br: {
+    cpu: (crf) => ['-c:v', 'libx264', '-preset', 'medium', '-crf', crf, '-pix_fmt', 'yuv420p'],
+    nvenc: (crf) => ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', clamp(crf + 1, 0, 51), '-b:v', '0', '-pix_fmt', 'yuv420p'],
+    qsv: (crf) => ['-c:v', 'h264_qsv', '-preset', 'medium', '-global_quality', clamp(crf + 2, 1, 51), '-pix_fmt', 'nv12'],
+    amf: (crf) => ['-c:v', 'h264_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', clamp(crf, 0, 51), '-qp_p', clamp(crf + 2, 0, 51), '-pix_fmt', 'nv12'],
+    base: {
       cpu: ['-c:v', 'libx264', '-preset', 'medium', '-pix_fmt', 'yuv420p'],
-      nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-pix_fmt', 'yuv420p'],
+      nvenc: ['-c:v', 'h264_nvenc', '-preset', 'p5', '-pix_fmt', 'yuv420p'],
       qsv: ['-c:v', 'h264_qsv', '-preset', 'medium', '-pix_fmt', 'nv12'],
-      amf: ['-c:v', 'h264_amf', '-quality', 'quality', '-rc', 'vbr_peak', '-pix_fmt', 'nv12'],
+      amf: ['-c:v', 'h264_amf', '-quality', 'quality', '-pix_fmt', 'nv12'],
     },
     maxWidthGpu: 4096,
   },
   hevc: {
-    cpu: (q) => ['-c:v', 'libx265', '-preset', 'medium', '-crf', [20, 24, 28][q], '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
-    nvenc: (q) => ['-c:v', 'hevc_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', [21, 25, 30][q], '-b:v', '0', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
-    qsv: (q) => ['-c:v', 'hevc_qsv', '-preset', 'medium', '-global_quality', [21, 25, 30][q], '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
-    amf: (q) => ['-c:v', 'hevc_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', [20, 24, 28][q], '-qp_p', [22, 26, 30][q], '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
-    br: {
+    cpu: (crf) => ['-c:v', 'libx265', '-preset', 'medium', '-crf', crf, '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
+    nvenc: (crf) => ['-c:v', 'hevc_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', clamp(crf, 0, 51), '-b:v', '0', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
+    qsv: (crf) => ['-c:v', 'hevc_qsv', '-preset', 'medium', '-global_quality', clamp(crf, 1, 51), '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
+    amf: (crf) => ['-c:v', 'hevc_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', clamp(crf - 2, 0, 51), '-qp_p', clamp(crf, 0, 51), '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
+    base: {
       cpu: ['-c:v', 'libx265', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
-      nvenc: ['-c:v', 'hevc_nvenc', '-preset', 'p5', '-rc', 'vbr', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
+      nvenc: ['-c:v', 'hevc_nvenc', '-preset', 'p5', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
       qsv: ['-c:v', 'hevc_qsv', '-preset', 'medium', '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
-      amf: ['-c:v', 'hevc_amf', '-quality', 'quality', '-rc', 'vbr_peak', '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
+      amf: ['-c:v', 'hevc_amf', '-quality', 'quality', '-pix_fmt', 'nv12', '-tag:v', 'hvc1'],
     },
     maxWidthGpu: 8192,
   },
   av1: {
-    cpu: (q) => ['-c:v', 'libsvtav1', '-preset', '8', '-crf', [28, 34, 40][q], '-pix_fmt', 'yuv420p'],
-    nvenc: (q) => ['-c:v', 'av1_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', [24, 30, 36][q], '-b:v', '0', '-pix_fmt', 'yuv420p'],
-    qsv: (q) => ['-c:v', 'av1_qsv', '-preset', 'medium', '-global_quality', [24, 30, 36][q], '-pix_fmt', 'nv12'],
-    br: {
+    cpu: (crf) => ['-c:v', 'libsvtav1', '-preset', '8', '-crf', crf, '-pix_fmt', 'yuv420p'],
+    nvenc: (crf) => ['-c:v', 'av1_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', clamp(crf - 6, 1, 51), '-b:v', '0', '-pix_fmt', 'yuv420p'],
+    qsv: (crf) => ['-c:v', 'av1_qsv', '-preset', 'medium', '-global_quality', clamp(crf - 6, 1, 51), '-pix_fmt', 'nv12'],
+    base: {
       cpu: ['-c:v', 'libsvtav1', '-preset', '8', '-pix_fmt', 'yuv420p'],
-      nvenc: ['-c:v', 'av1_nvenc', '-preset', 'p5', '-rc', 'vbr', '-pix_fmt', 'yuv420p'],
+      nvenc: ['-c:v', 'av1_nvenc', '-preset', 'p5', '-pix_fmt', 'yuv420p'],
       qsv: ['-c:v', 'av1_qsv', '-preset', 'medium', '-pix_fmt', 'nv12'],
     },
     maxWidthGpu: 8192,
   },
 };
+
+// Bitrate-mode args for one encoder. Returns { args, passable } where passable = supports -pass 1/2.
+function bitrateArgs(codec, enc, base, r) {
+  const vb = Math.round(r.mbps * 1e6);
+  const max = r.cbr ? vb : Math.round((r.maxMbps > r.mbps ? r.maxMbps : r.mbps * 1.5) * 1e6);
+  const buf = r.cbr ? vb : max * 2;
+  const a = base.slice();
+  if (enc === 'nvenc') {
+    a.push('-rc', r.cbr ? 'cbr' : 'vbr', '-b:v', vb, '-maxrate', max, '-bufsize', buf);
+    if (r.twoPass) a.push('-multipass', 'fullres');
+    return { args: a, passable: false };
+  }
+  if (enc === 'amf') { a.push('-rc', r.cbr ? 'cbr' : 'vbr_peak', '-b:v', vb, '-maxrate', max, '-bufsize', buf); return { args: a, passable: false }; }
+  if (enc === 'qsv') { a.push('-b:v', vb, '-maxrate', max, ...(r.cbr ? ['-minrate', vb] : []), '-bufsize', buf); return { args: a, passable: false }; }
+  // CPU
+  if (codec === 'av1') { a.push('-b:v', vb); return { args: a, passable: false }; }
+  a.push('-b:v', vb, '-maxrate', max, '-bufsize', buf);
+  if (r.cbr && codec === 'h264') a.push('-minrate', vb, '-x264-params', 'nal-hrd=cbr');
+  return { args: a, passable: codec === 'h264' || codec === 'hevc' };
+}
 
 function fmtSec(s) { return Number(s).toFixed(3); }
 
@@ -91,9 +138,11 @@ function fmtSec(s) { return Number(s).toFixed(3); }
  * ctx:  { encoder: 'cpu'|'nvenc'|'qsv'|'amf' (already resolved for this codec), output, passlog, nullDev }
  * Returns { passes: [[...args]], duration }
  */
-function buildConvert(item, opts, ctx) {
+function buildConvert(item, opts, ctx) { // eslint-disable-line no-param-reassign
   const p = presetById(opts.preset);
   const q = Q[opts.quality] ?? 0;
+  const iq = clamp(Number(opts.imgQuality) || [90, 80, 65][q], 1, 100); // image / animated WebP quality 1-100
+  const akbps = Number(opts.audioKbps) || 0;
   const pre = ['-hide_banner', '-y', '-nostdin'];
   const start = opts.trim && opts.trim.start > 0 ? opts.trim.start : 0;
   const end = opts.trim && opts.trim.end > 0 && opts.trim.end < (item.duration || Infinity) ? opts.trim.end : (item.duration || 0);
@@ -106,9 +155,9 @@ function buildConvert(item, opts, ctx) {
   // ---- audio-only outputs
   if (p.audio) {
     const a = ['-map', '0:a:0', '-vn'];
-    if (p.codec === 'mp3') a.push('-c:a', 'libmp3lame', ...[['-b:a', '320k'], ['-q:a', '2'], ['-b:a', '128k']][q]);
-    if (p.codec === 'aac') a.push('-c:a', 'aac', '-b:a', ['256k', '192k', '128k'][q]);
-    if (p.codec === 'pcm') a.push('-c:a', q === 0 ? 'pcm_s24le' : 'pcm_s16le');
+    if (p.codec === 'mp3') a.push('-c:a', 'libmp3lame', '-b:a', `${akbps || [320, 192, 128][q]}k`);
+    if (p.codec === 'aac') a.push('-c:a', 'aac', '-b:a', `${akbps || [256, 192, 128][q]}k`);
+    if (p.codec === 'pcm') a.push('-c:a', (Number(opts.bitDepth) || (q === 0 ? 24 : 16)) === 24 ? 'pcm_s24le' : 'pcm_s16le');
     if (p.codec === 'flac') a.push('-c:a', 'flac', '-compression_level', '5');
     if (p.codec !== 'pcm') a.push('-map_metadata', '0');
     return { passes: [[...pre, ...inArgs, ...a, '-progress', 'pipe:1', '-nostats', ctx.output]], duration: dur || item.duration };
@@ -132,7 +181,18 @@ function buildConvert(item, opts, ctx) {
   if (rot === 180) vf.push('hflip', 'vflip');
   if (opts.flipH) vf.push('hflip');
   if (opts.flipV) vf.push('vflip');
-  if (opts.crop && W && H && (opts.crop.w < 0.999 || opts.crop.h < 0.999)) {
+  let crop = opts.crop;
+  if (!crop && opts.cropAspect && W && H) {
+    // Preset-style "crop to 9:16" etc: largest centered box of that ratio.
+    const [ax, ay] = String(opts.cropAspect).split(':').map(Number);
+    if (ax > 0 && ay > 0) {
+      let cw = W; let ch = (W * ay) / ax;
+      if (ch > H) { ch = H; cw = (H * ax) / ay; }
+      crop = { x: (1 - cw / W) / 2, y: (1 - ch / H) / 2, w: cw / W, h: ch / H };
+    }
+  }
+  if (crop && W && H && (crop.w < 0.999 || crop.h < 0.999)) {
+    opts = { ...opts, crop };
     const cw = even(opts.crop.w * W);
     const ch = even(opts.crop.h * H);
     const cx = Math.max(0, Math.min(W - cw, Math.round(opts.crop.x * W)));
@@ -159,8 +219,8 @@ function buildConvert(item, opts, ctx) {
     if (vf.length) a.push('-vf', vf.join(','));
     a.push('-frames:v', '1');
     if (p.codec === 'png') a.push('-c:v', 'png');
-    if (p.codec === 'mjpeg') a.push('-c:v', 'mjpeg', '-q:v', [2, 4, 7][q], '-pix_fmt', 'yuvj420p');
-    if (p.codec === 'webp') a.push('-c:v', 'libwebp', '-quality', [90, 80, 65][q]);
+    if (p.codec === 'mjpeg') a.push('-c:v', 'mjpeg', '-q:v', clamp(2 + (100 - iq) * 0.29, 2, 31), '-pix_fmt', 'yuvj420p');
+    if (p.codec === 'webp') a.push('-c:v', 'libwebp', '-quality', iq);
     a.push('-update', '1');
     return { passes: [[...pre, ...inArgs, ...a, ctx.output]], duration: 0 };
   }
@@ -174,7 +234,7 @@ function buildConvert(item, opts, ctx) {
   if (p.id === 'webp_anim') {
     const a = [];
     if (vf.length) a.push('-vf', vf.join(','));
-    a.push('-an', '-c:v', 'libwebp_anim', '-loop', '0', '-quality', [80, 70, 55][q], '-compression_level', '4', '-lossless', '0');
+    a.push('-an', '-c:v', 'libwebp_anim', '-loop', '0', '-quality', Number(opts.imgQuality) ? iq : [80, 70, 55][q], '-compression_level', '4', '-lossless', '0');
     return { passes: [[...pre, ...inArgs, ...a, '-progress', 'pipe:1', '-nostats', ctx.output]], duration: dur || item.duration };
   }
 
@@ -185,8 +245,8 @@ function buildConvert(item, opts, ctx) {
   let audioBps = 0;
   if (!audioOn) aArgs = ['-an'];
   else if (p.codec === 'prores' || p.codec === 'dnxhr') aArgs = ['-c:a', 'pcm_s16le'];
-  else if (p.codec === 'vp9') { aArgs = ['-c:a', 'libopus', '-b:a', opts.targetMB ? '96k' : '160k']; audioBps = opts.targetMB ? 96000 : 160000; }
-  else { aArgs = ['-c:a', 'aac', '-b:a', opts.targetMB ? '128k' : '192k']; audioBps = opts.targetMB ? 128000 : 192000; }
+  else if (p.codec === 'vp9') { const k = akbps || (opts.targetMB ? 96 : 160); aArgs = ['-c:a', 'libopus', '-b:a', `${k}k`]; audioBps = k * 1000; }
+  else { const k = akbps || (opts.targetMB ? 128 : 192); aArgs = ['-c:a', 'aac', '-b:a', `${k}k`]; audioBps = k * 1000; }
 
   const maps = ['-map', '0:v:0', ...(audioOn ? ['-map', '0:a:0?'] : [])];
   const vfArgs = vf.length ? ['-vf', vf.join(',')] : [];
@@ -202,54 +262,58 @@ function buildConvert(item, opts, ctx) {
     return { passes: [[...pre, ...inArgs, ...maps, ...vfArgs, ...v, ...aArgs, ...tail, ctx.output]], duration: effDur };
   }
 
-  // Target size: bitrate from the size budget (4% safety margin for container overhead).
-  let vbps = 0;
-  if (opts.targetMB) {
+  // Rate control: constant quality, bitrate, or a size budget (bitrate worked out from size and length).
+  const rate = rateOf(opts, p);
+  let br = rate.mode === 'bitrate' ? rate : null;
+  if (rate.mode === 'size') {
     if (!effDur) throw new Error('Unknown duration, can\'t aim for a file size.');
-    vbps = Math.floor((opts.targetMB * 1024 * 1024 * 8 * 0.96) / effDur - audioBps);
+    const vbps = Math.floor((opts.targetMB * 1024 * 1024 * 8 * 0.96) / effDur - audioBps); // 4% for container overhead
     if (vbps < 120000) throw new Error(`${opts.targetMB} MB is too small for ${Math.round(effDur)} s of video. Try a larger size or trim it.`);
+    br = { mode: 'bitrate', mbps: vbps / 1e6, maxMbps: vbps / 1e6, cbr: false, twoPass: true, size: true };
   }
+  const twoPassRun = (vArgs, extra = {}) => ({
+    passes: [
+      [...pre, ...inArgs, '-map', '0:v:0', ...vfArgs, ...vArgs, '-pass', '1', '-passlogfile', ctx.passlog, '-an', '-f', 'null', '-progress', 'pipe:1', '-nostats', ctx.nullDev],
+      [...pre, ...inArgs, ...maps, ...vfArgs, ...vArgs, '-pass', '2', '-passlogfile', ctx.passlog, ...aArgs, ...tail, ctx.output],
+    ],
+    duration: effDur,
+    ...extra,
+  });
+  const onePass = (vArgs, extra = {}) => ({ passes: [[...pre, ...inArgs, ...maps, ...vfArgs, ...vArgs.map(String), ...aArgs, ...tail, ctx.output]], duration: effDur, ...extra });
 
   if (p.codec === 'vp9') {
     const base = ['-c:v', 'libvpx-vp9', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-pix_fmt', 'yuv420p'];
-    if (!vbps) {
-      const v = [...base, '-crf', [30, 34, 38][q], '-b:v', '0'];
-      return { passes: [[...pre, ...inArgs, ...maps, ...vfArgs, ...v, ...aArgs, ...tail, ctx.output]], duration: effDur };
-    }
-    const v = [...base, '-b:v', String(vbps)];
-    return {
-      passes: [
-        [...pre, ...inArgs, '-map', '0:v:0', ...vfArgs, ...v, '-pass', '1', '-passlogfile', ctx.passlog, '-an', '-f', 'null', '-progress', 'pipe:1', '-nostats', ctx.nullDev],
-        [...pre, ...inArgs, ...maps, ...vfArgs, ...v, '-pass', '2', '-passlogfile', ctx.passlog, ...aArgs, ...tail, ctx.output],
-      ],
-      duration: effDur,
-    };
+    if (!br) return onePass([...base, '-crf', String(rate.crf), '-b:v', '0']);
+    const vb = Math.round(br.mbps * 1e6);
+    const v = [...base, '-b:v', String(vb)];
+    if (br.cbr) v.push('-minrate', String(vb), '-maxrate', String(vb));
+    else if (!br.size) v.push('-maxrate', String(Math.round((br.maxMbps > br.mbps ? br.maxMbps : br.mbps * 1.5) * 1e6)));
+    return br.twoPass ? twoPassRun(v) : onePass(v);
   }
 
   const table = VIDEO_ENC[p.codec];
   let enc = ctx.encoder || 'cpu';
   if (!table[enc]) enc = 'cpu';
   if (enc !== 'cpu' && W > table.maxWidthGpu) enc = 'cpu';
-  if (!vbps) {
-    const v = table[enc](q).map(String);
-    return { passes: [[...pre, ...inArgs, ...maps, ...vfArgs, ...v, ...aArgs, ...tail, ctx.output]], duration: effDur, encoder: enc };
+  if (!br) return onePass(table[enc](rate.crf), { encoder: enc });
+  const { args, passable } = bitrateArgs(p.codec, enc, table.base[enc] || table.base.cpu, br);
+  const v = args.map(String);
+  if (br.twoPass && passable) {
+    if (p.codec === 'hevc') {
+      // x265 takes its pass settings through -x265-params.
+      const stats = `${ctx.passlog}-x265.log`.replace(/\\/g, '/').replace(/:/g, '\\:');
+      return {
+        passes: [
+          [...pre, ...inArgs, '-map', '0:v:0', ...vfArgs, ...v, '-x265-params', `pass=1:stats=${stats}`, '-an', '-f', 'null', '-progress', 'pipe:1', '-nostats', ctx.nullDev],
+          [...pre, ...inArgs, ...maps, ...vfArgs, ...v, '-x265-params', `pass=2:stats=${stats}`, ...aArgs, ...tail, ctx.output],
+        ],
+        duration: effDur,
+        encoder: enc,
+      };
+    }
+    return twoPassRun(v, { encoder: enc });
   }
-  const brArgs = (table.br[enc] || table.br.cpu).slice();
-  brArgs.push('-b:v', String(vbps));
-  if (enc !== 'cpu') brArgs.push('-maxrate', String(vbps), '-bufsize', String(vbps * 2));
-  if (enc === 'cpu' && p.codec === 'h264') {
-    // Two passes with x264 hit the size accurately.
-    return {
-      passes: [
-        [...pre, ...inArgs, '-map', '0:v:0', ...vfArgs, ...brArgs, '-pass', '1', '-passlogfile', ctx.passlog, '-an', '-f', 'null', '-progress', 'pipe:1', '-nostats', ctx.nullDev],
-        [...pre, ...inArgs, ...maps, ...vfArgs, ...brArgs, '-pass', '2', '-passlogfile', ctx.passlog, ...aArgs, ...tail, ctx.output],
-      ],
-      duration: effDur,
-      encoder: enc,
-    };
-  }
-  if (enc === 'cpu') brArgs.push('-maxrate', String(Math.round(vbps * 1.15)), '-bufsize', String(vbps * 2));
-  return { passes: [[...pre, ...inArgs, ...maps, ...vfArgs, ...brArgs, ...aArgs, ...tail, ctx.output]], duration: effDur, encoder: enc };
+  return onePass(v, { encoder: enc });
 }
 
 // Estimated output size in bytes (rough, for the UI).
@@ -261,27 +325,34 @@ function estimateSize(item, opts) {
   if (opts.targetMB && p.target) return opts.targetMB * 1024 * 1024;
   if (p.codec === 'copy') return item.size && item.duration ? item.size * (dur / item.duration) : 0;
   if (p.audio) {
-    const kbps = { mp3: [320, 190, 128], aac: [256, 192, 128] }[p.codec];
-    if (kbps) return (kbps[Q[opts.quality] ?? 0] * 1000 / 8) * dur;
-    if (p.codec === 'pcm') return (Q[opts.quality] === 0 ? 3 : 2) * 2 * 48000 * dur;
+    const kbps = { mp3: [320, 192, 128], aac: [256, 192, 128] }[p.codec];
+    if (kbps) return ((Number(opts.audioKbps) || kbps[Q[opts.quality] ?? 0]) * 1000 / 8) * dur;
+    if (p.codec === 'pcm') return ((Number(opts.bitDepth) || (Q[opts.quality] === 0 ? 24 : 16)) / 8) * 2 * 48000 * dur;
     return 0.6 * 2 * 2 * 48000 * dur;
   }
   if (p.image || !dur) return 0;
   let w = item.width || 1920; let h = item.height || 1080;
   if (opts.rotate === 90 || opts.rotate === 270) [w, h] = [h, w];
-  if (opts.crop) { w *= opts.crop.w; h *= opts.crop.h; }
+  if (opts.crop) { w *= opts.crop.w; h *= opts.crop.h; } else if (opts.cropAspect) {
+    const [ax, ay] = String(opts.cropAspect).split(':').map(Number);
+    if (ax && ay) { if (w / h > ax / ay) w = (h * ax) / ay; else h = (w * ay) / ax; }
+  }
   const t = Number(opts.resize) || 0;
   if (t) { const s = t / Math.min(w, h); w *= s; h *= s; }
   const px = w * h;
   const fps = Number(opts.fps) || item.fps || 30;
   const q = Q[opts.quality] ?? 0;
-  const bpp = { h264: [0.11, 0.07, 0.04], hevc: [0.065, 0.04, 0.024], av1: [0.05, 0.03, 0.018], vp9: [0.06, 0.038, 0.022], webp_anim: [0.08, 0.06, 0.04] }[p.codec];
+  const aBps = item.hasAudio && !opts.removeAudio ? (Number(opts.audioKbps) || 192) * 1000 : 0;
+  const rate = CRF[p.codec] ? rateOf(opts, p) : null;
+  if (rate && rate.mode === 'bitrate') return ((rate.mbps * 1e6 + aBps) / 8) * dur;
+  // Constant quality: bits per pixel at the default CRF, halving every +6 CRF.
+  const base = { h264: 0.11, hevc: 0.065, av1: 0.05, vp9: 0.06 }[p.codec];
+  const bpp = base ? [0, 1, 2].map(() => base * 2 ** (-(rate.crf - CRF[p.codec].def) / 6)) : { webp_anim: [0.08, 0.06, 0.04] }[p.codec];
   if (p.codec === 'prores') return ({ 0: 45e6, 2: 147e6, 3: 220e6 }[p.profile] * (px / 2073600) * (fps / 30) / 8) * dur;
   if (p.codec === 'dnxhr') return (220e6 * (px / 2073600) * (fps / 30) / 8) * dur;
   if (p.id === 'gif') return px * (Number(opts.fps) || 15) * dur * 0.05;
-  const v = bpp ? px * fps * bpp[q] / 8 * dur : 0;
-  const a = item.hasAudio && !opts.removeAudio ? 24000 * dur : 0;
-  return v + a;
+  const v = bpp ? px * fps * bpp[base ? 0 : q] / 8 * dur : 0;
+  return v + (aBps / 8) * dur;
 }
 
-module.exports = { PRESETS, presetById, presetsFor, defaultPresetFor, buildConvert, estimateSize };
+module.exports = { PRESETS, presetById, presetsFor, defaultPresetFor, buildConvert, estimateSize, rateOf, CRF, AUDIO_KBPS };

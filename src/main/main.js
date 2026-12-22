@@ -9,6 +9,7 @@ const { Queue, friendlyError } = require('./jobs');
 const { ConvertQueue } = require('./convert');
 const { PRESETS } = require('./presets');
 const { Updater } = require('./updater');
+const { Bridge } = require('./bridge');
 
 const RG = global.REELGRAB || { version: app.getVersion(), bundle: 'builtin', confirm() {} };
 const { summarizeVideo, summarizePlaylist, normalizeUrl, urlHasVideoAndList } = require('./formats');
@@ -31,13 +32,48 @@ let store;
 let queue;
 let converter;
 let updater;
+let bridge;
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function urlFromArgv(argv) {
-  return (argv || []).find((a) => /^https?:\/\//i.test(a)) || null;
+// A link from the command line: a plain URL, or reelgrab://add?url=...&mode=quick from the extension.
+function linkFromArgv(argv) {
+  for (const a of argv || []) {
+    if (/^https?:\/\//i.test(a)) return { url: a, mode: 'picker' };
+    if (/^reelgrab:/i.test(a)) {
+      try {
+        const u = new URL(a);
+        const url = u.searchParams.get('url');
+        if (url && /^https?:\/\//i.test(url)) return { url, mode: u.searchParams.get('mode') === 'quick' ? 'quick' : 'picker' };
+      } catch { /* ignore */ }
+    }
+  }
+  return null;
+}
+
+function focusWindow() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  // Windows only flashes the taskbar for background apps unless the window is briefly on top.
+  win.setAlwaysOnTop(true);
+  win.focus();
+  setTimeout(() => { try { win.setAlwaysOnTop(false); } catch { /* */ } }, 300);
+}
+
+// A link from the browser extension (or the reelgrab:// fallback).
+function addFromBrowser(url, mode) {
+  if (mode === 'quick') {
+    const s = store.settings;
+    queue.add([{ url, title: url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 70), mode: s.defaultMode, res: s.defaultRes, audioFormat: s.audioFormat, subs: null, outDir: s.outDir }]);
+    send('toast', { kind: 'ok', msg: 'Added from your browser' });
+    if (Notification.isSupported() && !(win && win.isFocused()) && store.settings.notify) new Notification({ title: 'ReelGrab', body: 'Download started' }).show();
+    return;
+  }
+  focusWindow();
+  send('open-url', url);
 }
 
 // Windows draws the taskbar/title icon best from a real .ico that sits outside the asar.
@@ -70,11 +106,11 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     show: false,
-    backgroundColor: '#111113',
+    backgroundColor: '#09090b',
     title: APP_NAME,
     icon: windowIcon(),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#111113', symbolColor: '#a1a1aa', height: 48 },
+    titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: 60 },
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -152,6 +188,32 @@ async function maybeAutoUpdate() {
     store.setSettings({ lastUpdateCheck: Date.now() });
     send('engine:log', msg);
   } catch (e) { send('engine:log', `Update check failed: ${e.message}`); }
+}
+
+// Built-in preset id, or a saved user preset ("u:<id>"), to converter options.
+function resolvePreset(ref) {
+  if (!ref) return null;
+  if (String(ref).startsWith('u:')) {
+    const up = (store.settings.userPresets || []).find((x) => `u:${x.id}` === ref);
+    return up ? { preset: up.base, ...up.opts } : null;
+  }
+  return PRESETS.some((p) => p.id === ref) ? { preset: ref } : null;
+}
+
+// Download finished with "then convert": hand the file to the converter and start it.
+async function autoConvert(job) {
+  const patch = resolvePreset(job.convertAfter.preset);
+  if (!patch) return;
+  const [item] = await converter.add([job.filePath]);
+  if (!item || !item.opts) return;
+  const target = PRESETS.find((p) => p.id === patch.preset);
+  const kind = item.info.kind;
+  const fits = target && (kind === 'audio' ? target.group === 'audio' : kind === 'image' ? target.group === 'image' : target.group !== 'image');
+  if (!fits) return;
+  converter.setOptions(item.id, patch);
+  item.deleteSource = job.convertAfter.keepOriginal === false;
+  item.fromDownload = job.id;
+  converter.start([item.id]);
 }
 
 function wireIpc() {
@@ -233,6 +295,33 @@ function wireIpc() {
     if (action === 'source' && it) shell.showItemInFolder(it.path);
     return true;
   });
+  // Browser extension
+  ipcMain.handle('ext:status', () => bridge.status());
+  ipcMain.handle('ext:install', (_e, id) => bridge.install(id));
+  ipcMain.handle('ext:uninstall', (_e, id) => bridge.uninstall(id));
+  ipcMain.handle('ext:cancelUninstall', (_e, id) => bridge.cancelUninstall(id));
+  ipcMain.handle('ext:openFolder', () => shell.openPath(bridge.chromiumDir));
+  ipcMain.handle('ext:copyFolder', () => { clipboard.writeText(bridge.chromiumDir); return bridge.chromiumDir; });
+  ipcMain.handle('ext:firefoxZip', () => { const f = bridge.unsignedFirefoxZip(); shell.showItemInFolder(f); return f; });
+  ipcMain.handle('ext:pickXpi', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Signed Firefox add-on', extensions: ['xpi'] }] });
+    if (r.canceled) return bridge.status();
+    bridge.setFirefoxXpi(r.filePaths[0]);
+    return bridge.status();
+  });
+
+  // Saved presets
+  ipcMain.handle('presets:save', (_e, { name, base, opts, id }) => {
+    const keep = ['rate', 'audioKbps', 'imgQuality', 'bitDepth', 'resize', 'fps', 'targetMB', 'removeAudio', 'cropAspect'];
+    const clean = Object.fromEntries(Object.entries(opts || {}).filter(([k]) => keep.includes(k)));
+    const list = (store.settings.userPresets || []).slice();
+    const entry = { id: id || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, name: String(name || 'My preset').slice(0, 60), base, opts: clean };
+    const i = list.findIndex((x) => x.id === entry.id);
+    if (i >= 0) list[i] = entry; else list.push(entry);
+    return store.setSettings({ userPresets: list });
+  });
+  ipcMain.handle('presets:delete', (_e, id) => store.setSettings({ userPresets: (store.settings.userPresets || []).filter((x) => x.id !== id) }));
+  ipcMain.handle('presets:resolve', (_e, ref) => resolvePreset(ref));
   ipcMain.handle('convert:clear', (_e, which) => converter.clear(which));
   ipcMain.handle('convert:preview', async (_e, id) => {
     try { return { ok: true, path: await converter.preview(id, (p) => send('convert:previewProgress', { id, p })) }; } catch (e) { return { ok: false, error: e.message }; }
@@ -262,9 +351,9 @@ function wireIpc() {
 }
 
 app.on('second-instance', (_e, argv) => {
-  if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
-  const url = urlFromArgv(argv);
-  if (url) send('open-url', url);
+  const link = linkFromArgv(argv);
+  if (link && queue) addFromBrowser(link.url, link.mode);
+  else focusWindow();
 });
 
 app.whenReady().then(() => {
@@ -328,8 +417,9 @@ app.whenReady().then(() => {
 
   queue.on('job', (job) => send('job', job));
   queue.on('list', (jobs) => send('jobs', jobs));
-  queue.on('done', (job) => {
+  queue.on('done', async (job) => {
     store.addHistory(job);
+    if (job.convertAfter && job.filePath) autoConvert(job).catch((e) => send('toast', { kind: 'err', msg: `Couldn't start the conversion: ${e.message}` }));
     send('history', store.history);
     if (store.settings.notify && Notification.isSupported() && !(win && win.isFocused())) {
       const n = new Notification({ title: 'Download complete', body: job.title, silent: false });
@@ -338,12 +428,19 @@ app.whenReady().then(() => {
     }
   });
 
+  // Browser extension link + reelgrab:// protocol (so the extension can start the app).
+  bridge = new Bridge({ store, userData, version: RG.version, onAdd: async (url, mode) => addFromBrowser(url, mode) });
+  bridge.on('status', (st) => send('ext:status', st));
+  bridge.start();
+  if (app.isPackaged) app.setAsDefaultProtocolClient('reelgrab');
+  else if (process.platform === 'win32') app.setAsDefaultProtocolClient('reelgrab', process.execPath, [path.resolve(process.argv[1] || '.')]);
+
   wireIpc();
   ensureStartMenuShortcut();
   createWindow();
   win.webContents.once('did-finish-load', () => {
-    const url = urlFromArgv(process.argv);
-    if (url) send('open-url', url);
+    const link = linkFromArgv(process.argv);
+    if (link) addFromBrowser(link.url, link.mode);
     if (RG.confirm) RG.confirm(); // this bundle loads fine, keep it
     setTimeout(maybeAutoUpdate, 4000);
     const autoCheck = () => { if (store.settings.autoCheckUpdates !== false) updater.check(); };
@@ -353,6 +450,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (bridge) bridge.stop();
   if (converter) converter.stopAll();
   if (queue) { queue.stopAllForQuit(); store.saveQueue(queue.list().map((j) => (['downloading', 'converting', 'starting', 'queued'].includes(j.status) ? { ...j, status: 'paused', stage: 'Paused (app was closed)' } : j))); }
 });

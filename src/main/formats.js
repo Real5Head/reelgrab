@@ -292,6 +292,13 @@ function buildArgs(opts, engine) {
     if (embed) a.push('--embed-subs');
   }
 
+  // Only part of the video: yt-dlp asks ffmpeg for that time range. Keyframes are forced at the cuts so
+  // the clip starts exactly where asked (costs a re-encode of the clip).
+  if (opts.section && opts.section.end > opts.section.start) {
+    a.push('--download-sections', `*${opts.section.start.toFixed(2)}-${opts.section.end.toFixed(2)}`);
+    if (opts.section.precise !== false) a.push('--force-keyframes-at-cuts');
+  }
+
   a.push('--', opts.url);
   return a;
 }

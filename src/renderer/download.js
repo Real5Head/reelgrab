@@ -7,35 +7,48 @@
   const clipSeen = new Set();
   P.seenClip = (u) => clipSeen.add(u);
 
+  const clk = (t) => RG.fmtDur(Math.round(t || 0)) || '0:00';
   const ACTIVE = ['queued', 'starting', 'downloading', 'converting'];
   const modeLabel = (j) => (j.mode === 'audio' ? (j.audioFormat || 'mp3').toUpperCase() : j.mode === 'editing' ? 'Editing MP4' : 'Original');
+
+  let filter = 'all';
+  const FILTERS = { all: () => true, active: (j) => ACTIVE.includes(j.status) || j.status === 'paused', done: (j) => ['done', 'error', 'canceled'].includes(j.status) };
 
   P.render = (head, page) => {
     const jobs = S.jobs;
     const active = jobs.filter((j) => ACTIVE.includes(j.status)).length;
     const paused = jobs.filter((j) => j.status === 'paused').length;
     const finished = jobs.filter((j) => ['done', 'canceled'].includes(j.status)).length;
-    head.innerHTML = `<h1>Download</h1><span class="sub">YouTube up to 8K and 1,800+ sites</span><div class="grow"></div>`;
-    page.innerHTML = `
-      <div class="omni-wrap">
-        <div class="omni">
+    const shown = jobs.filter(FILTERS[filter]);
+    const y = $('#dlScroll')?.scrollTop || 0;
+    head.innerHTML = '';
+    page.innerHTML = `<div class="scroll" id="dlScroll">
+      <div class="hero ${jobs.length ? '' : 'solo'}">
+        <h1>Grab anything. <span>Any quality.</span></h1>
+        <p>YouTube up to 8K, Instagram, TikTok, X and 1,800 more sites.</p>
+        <div class="cmd">
           ${icon('link', 18)}
           <input id="urlInput" placeholder="Paste a video, playlist or channel link" spellcheck="false" autocomplete="off"/>
           <span class="kbd">Ctrl V</span>
-          <button class="btn" id="pasteBtn">${icon('clipboard', 16)}Paste</button>
-          <button class="btn primary" id="goBtn">${icon('download', 16)}Download</button>
+          <button class="btn" id="pasteBtn">${icon('clipboard', 15)}Paste</button>
+          <button class="btn primary" id="goBtn">${icon('download', 15)}Download</button>
         </div>
         <div class="hero-note" id="heroNote"></div>
+        ${jobs.length ? '' : `<div class="sites">${['YouTube', 'Instagram', 'TikTok', 'X', 'Vimeo', 'Facebook', 'Reddit', 'Twitch', 'SoundCloud', '+1,800 more'].map((x) => `<span>${x}</span>`).join('')}</div>
+          <div class="tips"><span><span class="kbd">Ctrl V</span> anywhere to paste</span><span>Drag a link onto the window</span><span>Or use the browser extension</span></div>`}
       </div>
       ${jobs.length ? `
-      <div class="section-h">
-        <h2>Queue</h2><span class="sub">${jobs.length} item${jobs.length > 1 ? 's' : ''}${active ? ` · ${active} active` : ''}</span>
+      <div class="gsec">
+        <h2>Queue</h2><span class="c">${jobs.length} item${jobs.length > 1 ? 's' : ''}${active ? ` · ${active} active` : ''}</span>
         <div class="grow"></div>
-        ${active ? `<button class="btn ghost sm" id="pauseAll">${icon('pause', 14)}Pause all</button>` : ''}
-        ${paused ? `<button class="btn ghost sm" id="resumeAll">${icon('play', 12)}Resume all</button>` : ''}
-        ${finished ? `<button class="btn ghost sm" id="clearDone">${icon('trash', 14)}Clear finished</button>` : ''}
+        <div class="filters">${[['all', 'All'], ['active', 'Active'], ['done', 'Finished']].map(([k, l]) => `<button class="chip-btn ${filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
+        ${active ? `<button class="btn ghost sm" id="pauseAll">${icon('pause', 13)}Pause all</button>` : ''}
+        ${paused ? `<button class="btn ghost sm" id="resumeAll">${icon('play', 11)}Resume all</button>` : ''}
+        ${finished ? `<button class="btn ghost sm" id="clearDone">${icon('trash', 13)}Clear finished</button>` : ''}
       </div>
-      <div class="scroll" id="jobList">${jobs.map(jobCard).join('')}</div>` : emptyState()}`;
+      <div class="tgrid" id="jobList">${shown.map(jobCard).join('') || '<div class="nothing">Nothing here.</div>'}</div>` : ''}
+    </div>`;
+    if ($('#dlScroll')) $('#dlScroll').scrollTop = y;
     $('#pasteBtn').addEventListener('click', async () => { const t = await api.clipboard(); $('#urlInput').value = t.trim(); submit(); });
     $('#goBtn').addEventListener('click', submit);
     $('#urlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
@@ -43,19 +56,11 @@
     $('#pauseAll')?.addEventListener('click', () => api.pauseAll());
     $('#resumeAll')?.addEventListener('click', () => api.resumeAll());
     $('#clearDone')?.addEventListener('click', () => api.clearFinished());
+    $$('[data-f]', page).forEach((b) => b.addEventListener('click', () => { filter = b.dataset.f; RG.render(); }));
     $('#jobList')?.addEventListener('click', onJobClick);
     renderNote();
-    if (!RG.modal.isOpen()) $('#urlInput').focus();
+    if (!RG.modal.isOpen()) $('#urlInput').focus({ preventScroll: true });
   };
-
-  function emptyState() {
-    return `<div class="empty"><div>
-      <div class="art">${icon('download', 40)}</div>
-      <h3>Paste a link to start</h3>
-      <p>Press <span class="kbd">Ctrl V</span> anywhere, or drag a link from your browser onto this window. Pick the quality, and get an editing-ready MP4 if you need one.</p>
-      <div class="sites" style="margin-left:auto;margin-right:auto">${['YouTube', 'Instagram', 'TikTok', 'X / Twitter', 'Vimeo', 'Facebook', 'Reddit', 'Twitch', 'Dailymotion', 'SoundCloud', '+1,800 more'].map((s) => `<span>${s}</span>`).join('')}</div>
-    </div></div>`;
-  }
 
   function renderNote() {
     const el = $('#heroNote');
@@ -80,81 +85,116 @@
     if (S.view === 'download' && !heroError) renderNote();
   };
 
-  // ---------- job cards ----------
+  // ---------- job tiles ----------
   function jobState(j) {
     const pct = Math.round((j.status === 'converting' ? (j.convertProgress || 0) : (j.progress || 0)) * 100);
-    let barCls = ''; let width = j.status === 'done' ? 100 : pct; let line = '';
-    if (j.status === 'queued') { barCls = 'paused'; line = '<span>Waiting in queue</span>'; }
-    else if (j.status === 'starting') { barCls = 'indet'; line = `<span>${esc(j.stage || 'Fetching video info')}…</span>`; }
+    const r = { pct, bar: '', big: '', side: '', line: '' };
+    if (j.status === 'queued') { r.side = 'Waiting'; r.line = 'Queued'; }
+    else if (j.status === 'starting') { r.bar = 'indet'; r.side = esc(j.stage || 'Fetching info'); r.line = 'Starting'; }
     else if (j.status === 'downloading') {
-      barCls = 'active';
-      line = `<b class="tnum">${pct}%</b><span>${esc(j.stage || 'Downloading')}</span>${j.speed ? `<span class="tnum">${RG.fmtBytes(j.speed)}/s</span>` : ''}${j.eta ? `<span class="tnum">${RG.fmtEta(j.eta)}</span>` : ''}${j.size ? `<span class="tnum">${RG.fmtBytes(j.size)}</span>` : ''}`;
+      r.bar = 'active'; r.big = `${pct}<small>%</small>`;
+      r.side = [j.speed ? `${RG.fmtBytes(j.speed)}/s` : '', j.eta ? RG.fmtEta(j.eta) : ''].filter(Boolean).join('<br>');
+      r.line = `<span class="a">${esc(j.stage || 'Downloading')}</span>${j.size ? ` · ${RG.fmtBytes(j.size)}` : ''}`;
     } else if (j.status === 'converting') {
-      barCls = 'convert';
-      line = `<b class="tnum">${pct}%</b><span>${esc(j.stage)}</span>${j.eta ? `<span class="tnum">${RG.fmtEta(j.eta)}</span>` : ''}`;
-    } else if (j.status === 'paused') { barCls = 'paused'; line = `<span>${esc(j.stage || 'Paused')}</span>${pct ? `<span class="tnum">${pct}%</span>` : ''}`; }
-    else if (j.status === 'done') { barCls = 'done'; line = `<span class="okc">${icon('check', 14)}Saved</span>${j.warning ? `<span class="chip warn" title="${esc(j.warning)}">${icon('captions', 12)}${esc(j.warning.length > 48 ? `${j.warning.slice(0, 46)}…` : j.warning)}</span>` : ''}${j.size ? `<span class="tnum">${RG.fmtBytes(j.size)}</span>` : ''}<span title="${esc(j.filePath)}" style="overflow:hidden;text-overflow:ellipsis">${esc((j.filePath || '').split(/[\\/]/).pop())}</span>`; }
-    else if (j.status === 'error') { barCls = 'err'; width = 100; line = `<span class="e">${esc(j.error || 'Failed')}</span>`; }
-    else if (j.status === 'canceled') { barCls = 'paused'; width = 0; line = '<span>Canceled</span>'; }
-    return { barCls, width, line };
+      r.bar = 'convert'; r.big = `${pct}<small>%</small>`;
+      r.side = [esc(j.stage || 'Converting'), j.eta ? RG.fmtEta(j.eta) : ''].filter(Boolean).join('<br>');
+      r.line = '<span class="a">Converting</span>';
+    } else if (j.status === 'paused') { r.bar = 'paused'; r.big = pct ? `${pct}<small>%</small>` : ''; r.side = 'Paused'; r.line = esc(j.stage || 'Paused'); }
+    else if (j.status === 'done') r.line = `<span class="g">Saved</span>${j.size ? ` · ${RG.fmtBytes(j.size)}` : ''}${j.warning ? ` · <span class="w" title="${esc(j.warning)}">no subtitles</span>` : ''}`;
+    else if (j.status === 'error') r.line = `<span class="e" title="${esc(j.error || '')}">${esc(j.error || 'Failed')}</span>`;
+    else if (j.status === 'canceled') r.line = 'Canceled';
+    return r;
   }
 
-  function jobActions(j) {
-    const b = (act, ic, title, hl) => `<button class="ibtn ${hl ? 'hl' : ''}" data-act="${act}" title="${title}">${icon(ic, ic === 'play' ? 14 : 17)}</button>`;
+  function overlay(j) {
+    const b = (act, ic, title, cls = '') => `<button class="ob ${cls}" data-act="${act}" title="${title}">${icon(ic, cls === 'p' ? 18 : 15)}</button>`;
     switch (j.status) {
       case 'queued': case 'starting': case 'downloading': return b('pause', 'pause', 'Pause') + b('cancel', 'x', 'Cancel');
       case 'converting': return b('cancel', 'x', 'Cancel');
-      case 'paused': return b('resume', 'play', 'Resume', true) + b('cancel', 'x', 'Cancel');
-      case 'done': return b('open', 'play', 'Play', true) + b('toConvert', 'convert', 'Send to Convert') + b('reveal', 'folder', 'Show in folder') + b('remove', 'x', 'Remove from list');
-      case 'error': return b('retry', 'refresh', 'Retry', true) + b('copyErr', 'copy', 'Copy error details') + b('remove', 'x', 'Remove');
-      case 'canceled': return b('retry', 'refresh', 'Start again') + b('remove', 'x', 'Remove');
+      case 'paused': return b('resume', 'play', 'Resume', 'p') + b('cancel', 'x', 'Cancel');
+      case 'done': return b('reveal', 'folder', 'Show in folder') + b('open', 'play', 'Play', 'p') + b('toConvert', 'convert', 'Send to Convert');
+      case 'error': return b('copyErr', 'copy', 'Copy error details') + b('retry', 'refresh', 'Retry', 'p') + b('remove', 'trash', 'Remove');
+      case 'canceled': return b('retry', 'refresh', 'Start again', 'p') + b('remove', 'trash', 'Remove');
       default: return '';
     }
   }
 
   function jobCard(j) {
     const st = jobState(j);
-    const q = j.mode === 'audio' ? '' : `<span class="chip acc">${RG.resTag(j.res)}</span>`;
-    const subs = j.subs && j.subs.langs && j.subs.langs.length && (j.subs.save || j.subs.embed) ? `<span class="chip">${icon('captions', 12)}${esc(j.subs.langs.join(', ').toUpperCase())}</span>` : '';
-    return `<div class="card" data-id="${j.id}" data-status="${j.status}">
-      <div class="thumb" style="background-image:${RG.cssUrl(j.thumbnail)}">${j.thumbnail ? '' : `<div class="ph">${icon(j.mode === 'audio' ? 'music' : 'film', 26)}</div>`}${j.duration ? `<span class="dur">${RG.fmtDur(j.duration)}</span>` : ''}</div>
-      <div class="info">
-        <div class="title" title="${esc(j.title)}">${esc(j.title)}</div>
-        <div class="meta">${q}<span class="chip">${j.mode === 'audio' ? icon('music', 12) : j.mode === 'editing' ? icon('scissors', 12) : icon('film', 12)}${modeLabel(j)}</span>${subs}
-          ${j.channel ? `<span>${esc(j.channel)}</span>` : ''}${j.site ? `<span class="dot"></span><span>${esc(j.site)}</span>` : ''}${j.playlistTitle ? `<span class="dot"></span><span>${esc(j.playlistTitle)}</span>` : ''}</div>
-        <div class="bar ${st.barCls}"><i style="width:${st.width}%"></i></div>
-        <div class="status">${st.line}</div>
+    const chips = [
+      j.mode === 'audio' ? '' : `<span class="chip acc">${RG.resTag(j.res)}</span>`,
+      `<span class="chip">${modeLabel(j)}</span>`,
+      j.section ? `<span class="chip">${icon('scissors', 10)}${clk(j.section.start)}–${clk(j.section.end)}</span>` : '',
+      j.convertAfter ? `<span class="chip acc" title="Converts when the download finishes${j.convertAfter.keepOriginal === false ? ', then deletes the download' : ''}">${icon('convert', 10)}${esc(presetName(j.convertAfter.preset))}</span>` : '',
+      j.subs && j.subs.langs && j.subs.langs.length && (j.subs.save || j.subs.embed) ? `<span class="chip">${icon('captions', 10)}${esc(j.subs.langs.join(',').toUpperCase())}</span>` : '',
+    ].join('');
+    const busy = ['starting', 'downloading', 'converting', 'paused'].includes(j.status);
+    return `<div class="tile" data-id="${j.id}" data-status="${j.status}">
+      <div class="img" style="background-image:${RG.cssUrl(j.thumbnail)}">
+        ${j.thumbnail ? '' : `<div class="ph">${icon(j.mode === 'audio' ? 'music' : 'film', 28)}</div>`}
+        <div class="tl">${chips}</div>
+        ${j.duration ? `<span class="dur">${RG.fmtDur(j.duration)}</span>` : ''}
+        <div class="bot"><span class="pct">${st.big}</span><span class="spd">${st.side}</span></div>
+        ${busy || j.status === 'starting' ? `<div class="pbar ${st.bar}"><i style="width:${st.bar === 'indet' ? 30 : st.pct}%"></i></div>` : ''}
+        ${j.status === 'done' ? `<div class="okb">${icon('check', 15)}</div>` : ''}
+        ${j.status === 'error' ? `<div class="errb">${icon('alert', 15)}</div>` : ''}
+        <div class="hov">${overlay(j)}</div>
+        ${['done', 'canceled'].includes(j.status) ? `<div class="tr"><button class="rm2" data-act="remove" title="Remove from list">${icon('x', 12)}</button></div>` : ''}
       </div>
-      <div class="actions">${jobActions(j)}</div>
+      <h3 title="${esc(j.title)}">${esc(j.title)}</h3>
+      <div class="m">${j.site ? `<span>${esc(j.site)}</span><span class="sepd">·</span>` : ''}<span class="st">${st.line}</span></div>
     </div>`;
   }
 
+  function presetName(ref) {
+    if (String(ref).startsWith('u:')) { const u = (S.settings.userPresets || []).find((x) => `u:${x.id}` === ref); return u ? u.name : 'Preset'; }
+    const p = S.presets.find((x) => x.id === ref);
+    return p ? p.name : ref;
+  }
+  function convertOptions(kind) {
+    const ok = (p) => (kind === 'audio' ? p.group === 'audio' : p.group !== 'image');
+    const ups = (S.settings.userPresets || []).filter((u) => { const b = S.presets.find((p) => p.id === u.base); return b && ok(b); });
+    let h = '<option value="">Don\'t convert</option>';
+    if (ups.length) h += `<optgroup label="My presets">${ups.map((u) => `<option value="u:${esc(u.id)}">${esc(u.name)}</option>`).join('')}</optgroup>`;
+    for (const [g, l] of [['video', 'Video'], ['animated', 'Animated'], ['audio', 'Audio']]) {
+      const list = S.presets.filter((p) => p.group === g && ok(p));
+      if (list.length) h += `<optgroup label="${l}">${list.map((p) => `<option value="${p.id}">${esc(p.name)} (.${p.ext})</option>`).join('')}</optgroup>`;
+    }
+    return h;
+  }
+  P.presetName = presetName;
+  P.convertOptions = convertOptions;
+
   P.patchJob = (j) => {
     const idx = S.jobs.findIndex((x) => x.id === j.id);
+    const prev = idx === -1 ? null : S.jobs[idx];
     if (idx === -1) S.jobs.unshift(j); else S.jobs[idx] = j;
     RG.updateBadges();
     if (S.view !== 'download') return;
-    const el = document.querySelector(`.card[data-id="${j.id}"]`);
-    if (!el) { RG.render(); return; }
-    const st = jobState(j);
-    const bar = el.querySelector('.bar');
-    bar.className = `bar ${st.barCls}`;
-    bar.firstElementChild.style.width = `${st.width}%`;
-    el.querySelector('.status').innerHTML = st.line;
-    if (el.dataset.status !== j.status) {
-      const list = $('#jobList');
-      const y = list ? list.scrollTop : 0;
+    const el = document.querySelector(`.tile[data-id="${j.id}"]`);
+    if (!el || !prev || prev.status !== j.status) {
       const input = $('#urlInput')?.value;
       RG.render();
-      if ($('#jobList')) $('#jobList').scrollTop = y;
       if (input && $('#urlInput')) $('#urlInput').value = input;
+      return;
     }
+    const st = jobState(j);
+    const bar = el.querySelector('.pbar');
+    if (bar) { bar.className = `pbar ${st.bar}`; bar.firstElementChild.style.width = `${st.bar === 'indet' ? 30 : st.pct}%`; }
+    el.querySelector('.pct').innerHTML = st.big;
+    el.querySelector('.spd').innerHTML = st.side;
+    el.querySelector('.st').innerHTML = st.line;
   };
 
   async function onJobClick(e) {
     const btn = e.target.closest('[data-act]');
-    if (!btn) return;
-    const id = btn.closest('.card').dataset.id;
+    if (!btn) {
+      const t = e.target.closest('.tile');
+      const jj = t && S.jobs.find((x) => x.id === t.dataset.id);
+      if (jj && jj.status === 'done' && e.detail === 2) api.jobAction(jj.id, 'open');
+      return;
+    }
+    const id = btn.closest('.tile').dataset.id;
     const act = btn.dataset.act;
     const j = S.jobs.find((x) => x.id === id);
     if (act === 'copyErr') { navigator.clipboard.writeText(`${j.url}\n${j.rawError || j.error}`); RG.toast('Error details copied'); return; }
@@ -240,6 +280,7 @@
     const m = {
       d, mode: rows.length ? s.defaultMode : 'audio', res, audioFormat: s.audioFormat, outDir: s.outDir,
       sub: '', subSave: !!s.subs.save || !s.subs.embed, subEmbed: !!s.subs.embed, remember: false,
+      clipOn: false, clipStart: '', clipEnd: '', conv: '', keepOrig: true,
     };
     renderVideo(m);
   }
@@ -289,6 +330,14 @@
           <div class="seg-hint">${MODE_HINT[m.mode]}</div>
           <div class="rows" id="qRows">${rowHtml || '<div class="sub" style="padding:10px">No video streams found.</div>'}</div>
           ${subsHtml}
+          ${d.isLive || !d.duration ? '' : `<div class="opt-block ${m.clipOn ? 'on' : ''}">
+            <div class="opt-h" id="clipH">${icon('scissors', 15)}Only part of the video<small>${m.clipOn ? 'Downloads just this range' : 'Whole video'}</small>${RG.tog('clipOn', m.clipOn)}</div>
+            ${m.clipOn ? `<div class="opt-b"><span class="lbl">From</span><input class="text num" name="clipStart" value="${esc(m.clipStart)}" placeholder="0:00"/><span class="lbl">to</span><input class="text num" name="clipEnd" value="${esc(m.clipEnd)}" placeholder="${clk(d.duration)}"/><span class="lbl" id="clipLen"></span></div>` : ''}
+          </div>`}
+          <div class="opt-block ${m.conv ? 'on' : ''}">
+            <div class="opt-h">${icon('convert', 15)}Then convert<small>${m.conv ? 'When the download finishes' : 'Off'}</small></div>
+            <div class="opt-b"><div class="select" style="flex:1"><select name="conv">${convertOptions(m.mode === 'audio' ? 'audio' : 'video')}</select>${icon('chevron', 14)}</div>${m.conv ? RG.chk('keepOrig', m.keepOrig, 'Keep the download') : ''}</div>
+          </div>
           <div class="label">${icon('folder', 14)}Save to</div>
           <div class="dest">${icon('folder', 16)}<span title="${esc(m.outDir)}">${esc(RG.shortPath(m.outDir))}</span><button class="btn sm" id="chDest">Change</button></div>
         </div>
@@ -307,6 +356,27 @@
         root.querySelector('input[name=subSave]')?.addEventListener('change', (e) => { m.subSave = e.target.checked; });
         root.querySelector('input[name=subEmbed]')?.addEventListener('change', (e) => { m.subEmbed = e.target.checked; });
         root.querySelector('input[name=remember]')?.addEventListener('change', (e) => { m.remember = e.target.checked; });
+        const convSel = root.querySelector('select[name=conv]');
+        convSel.value = m.conv;
+        if (convSel.value !== m.conv) { m.conv = ''; convSel.value = ''; }
+        convSel.addEventListener('change', (e) => { m.conv = e.target.value; renderVideo(m); });
+        root.querySelector('input[name=keepOrig]')?.addEventListener('change', (e) => { m.keepOrig = e.target.checked; });
+        root.querySelector('input[name=clipOn]')?.addEventListener('change', (e) => { m.clipOn = e.target.checked; renderVideo(m); if (m.clipOn) $('input[name=clipStart]')?.focus(); });
+        const showLen = () => {
+          const el = $('#clipLen');
+          if (!el) return;
+          const a = RG.parseTime(m.clipStart || '0'); const b = m.clipEnd ? RG.parseTime(m.clipEnd) : d.duration;
+          el.textContent = a != null && b != null && b > a ? `${RG.fmtDur(Math.round(b - a))} clip` : '';
+          el.style.color = a != null && b != null && b > a && b <= d.duration + 1 ? '' : 'var(--err)';
+          if (!(b > a)) el.textContent = 'End must be after start';
+        };
+        for (const n of ['clipStart', 'clipEnd']) {
+          const i = root.querySelector(`input[name=${n}]`);
+          if (!i) continue;
+          i.addEventListener('input', () => { m[n] = i.value.trim(); showLen(); });
+          i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); root.querySelector('#dlBtn').click(); } });
+        }
+        showLen();
         root.querySelector('#chDest').addEventListener('click', async () => { const f = await api.chooseFolder(m.outDir); if (f) { m.outDir = f; renderVideo(m); } });
         root.querySelector('#asPlaylist')?.addEventListener('click', () => P.analyze(m.d.inputUrl, { playlist: true }));
         root.querySelector('#dupShow')?.addEventListener('click', () => api.openPath(m.d.duplicate.filePath.replace(/[\\/][^\\/]+$/, '')));
@@ -316,7 +386,14 @@
             const kind = m.sub.slice(0, 1); const code = m.sub.slice(2);
             subs = { langs: [code], auto: kind === 'a', save: m.subSave, embed: m.mode !== 'audio' && m.subEmbed };
           }
-          await api.addJobs([{ url: d.url || d.inputUrl, videoId: d.id, title: d.title, channel: d.channel, site: d.site, thumbnail: d.thumbnail, duration: d.duration, mode: m.mode, res: m.res, audioFormat: m.audioFormat, subs, outDir: m.outDir }]);
+          let section = null;
+          if (m.clipOn) {
+            const a = RG.parseTime(m.clipStart || '0'); const b = m.clipEnd ? RG.parseTime(m.clipEnd) : d.duration;
+            if (a == null || b == null || !(b > a)) { RG.toast('Check the clip times, like 1:05 to 1:30', 'err'); return; }
+            if (a > 0 || b < d.duration - 0.5) section = { start: a, end: Math.min(b, d.duration) };
+          }
+          const convertAfter = m.conv ? { preset: m.conv, keepOriginal: m.keepOrig } : null;
+          await api.addJobs([{ url: d.url || d.inputUrl, videoId: d.id, title: d.title, channel: d.channel, site: d.site, thumbnail: d.thumbnail, duration: section ? section.end - section.start : d.duration, mode: m.mode, res: m.res, audioFormat: m.audioFormat, subs, outDir: m.outDir, section, convertAfter }]);
           if (m.remember) {
             const patch = { defaultMode: m.mode, audioFormat: m.audioFormat, outDir: m.outDir };
             if (m.mode !== 'audio') patch.defaultRes = m.res === (d.rows[0] || {}).res ? 0 : m.res;

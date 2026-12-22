@@ -118,20 +118,23 @@
   // ---------- shell ----------
   RG.renderShell = () => {
     $('#app').innerHTML = `
-      <aside class="side">
-        <div class="side-top"><div class="mark">${icon('download', 17)}</div><div class="wordmark">ReelGrab</div></div>
-        <div class="nav">
-          <button data-view="download">${icon('download', 18)}Download<span class="badge" id="b-download" hidden></span></button>
-          <button data-view="convert">${icon('convert', 18)}Convert<span class="badge" id="b-convert" hidden></span></button>
-          <button data-view="history">${icon('history', 18)}History</button>
+      <header class="top">
+        <div class="brand"><div class="mark">${icon('download', 14)}</div><span>ReelGrab</span></div>
+        <nav class="tabs" id="tabs">
+          <button data-view="download">${icon('download', 15)}Download<span class="badge" id="b-download" hidden></span></button>
+          <button data-view="convert">${icon('convert', 15)}Convert<span class="badge" id="b-convert" hidden></span></button>
+          <button data-view="history">${icon('history', 15)}History</button>
+        </nav>
+        <div class="top-r">
+          <div id="updateCard"></div>
+          <div class="eng" id="engineCard"></div>
+          <button class="tib" id="extBtn" title="Browser extension">${icon('puzzle', 16)}</button>
+          <button class="tib" data-view="settings" title="Settings">${icon('settings', 16)}</button>
         </div>
-        <div class="side-spacer"></div>
-        <div class="nav" style="margin-bottom:10px"><button data-view="settings">${icon('settings', 18)}Settings</button></div>
-        <div id="updateCard"></div>
-        <div class="engine-card" id="engineCard"></div>
-      </aside>
+      </header>
       <section class="main"><div class="head" id="head"></div><div class="page" id="page"></div></section>`;
-    RG.$$('.nav button').forEach((b) => b.addEventListener('click', () => RG.go(b.dataset.view)));
+    RG.$$('.top [data-view]').forEach((b) => b.addEventListener('click', () => RG.go(b.dataset.view)));
+    $('#extBtn').addEventListener('click', () => RG.pages.settings.open('extension'));
   };
 
   RG.go = (view) => {
@@ -140,7 +143,11 @@
   };
 
   RG.render = () => {
-    RG.$$('.nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
+    RG.$$('.top [data-view]').forEach((b) => b.classList.toggle('on', b.dataset.view === S.view));
+    const tab = $(`#tabs [data-view="${S.view}"]`);
+    const ind = $('#tabs');
+    if (ind) { ind.classList.toggle('none', !tab); if (tab) { ind.style.setProperty('--x', `${tab.offsetLeft}px`); ind.style.setProperty('--w', `${tab.offsetWidth}px`); } }
+    $('#extBtn')?.classList.toggle('on', S.view === 'settings' && RG.pages.settings.section === 'extension');
     RG.updateBadges();
     RG.renderEngineCard();
     RG.renderUpdateCard();
@@ -161,8 +168,8 @@
     const el = $('#engineCard');
     if (!el) return;
     const v = S.versions;
-    el.innerHTML = `<b><span class="led ${S.engine.ready ? '' : 'off'}"></span>${S.engine.ready ? 'Engine ready' : 'Engine not installed'}</b>
-      ${v && v.ytdlp ? `<span class="ver">yt-dlp ${esc(v.ytdlp)}</span>` : ''}`;
+    el.title = v && v.ytdlp ? `yt-dlp ${v.ytdlp}` : '';
+    el.innerHTML = `<span class="led ${S.engine.ready ? '' : 'off'}"></span>${S.engine.ready ? 'Engine ready' : 'Engine not installed'}`;
   };
 
   // ---------- app updates ----------
@@ -172,15 +179,9 @@
     const u = S.update || {};
     const i = u.info;
     let html = '';
-    if (u.status === 'available' && i) {
-      html = i.needsFull
-        ? `<div class="upd"><b>${icon('sparkle', 14)}ReelGrab ${esc(i.version)}</b><small>This version needs a fresh install.</small><div class="upd-btns"><button class="btn sm primary" data-u="full">Get it</button><button class="btn sm ghost" data-u="notes">What's new</button></div></div>`
-        : `<div class="upd"><b>${icon('sparkle', 14)}Update available</b><small>Version ${esc(i.version)}${i.size ? ` · ${RG.fmtBytes(i.size)}` : ''}</small>${u.error ? `<small class="err">${esc(u.error)}</small>` : ''}<div class="upd-btns"><button class="btn sm primary" data-u="download">Download</button><button class="btn sm ghost" data-u="notes">What's new</button></div></div>`;
-    } else if (u.status === 'downloading') {
-      html = `<div class="upd"><b>${icon('download', 14)}Downloading update</b><div class="bar active"><i style="width:${Math.round((u.progress || 0) * 100)}%"></i></div></div>`;
-    } else if (u.status === 'ready' && i) {
-      html = `<div class="upd"><b>${icon('check', 14)}Update ready</b><small>Restart to use ${esc(i.version)}.</small><div class="upd-btns"><button class="btn sm primary" data-u="restart">${icon('refresh', 13)}Restart now</button></div></div>`;
-    }
+    if (u.status === 'available' && i) html = `<button class="upill" data-u="notes">${icon('sparkle', 13)}Update ${esc(i.version)}</button>`;
+    else if (u.status === 'downloading') html = `<span class="upill busy"><i style="width:${Math.round((u.progress || 0) * 100)}%"></i>${icon('download', 13)}Updating ${Math.round((u.progress || 0) * 100)}%</span>`;
+    else if (u.status === 'ready' && i) html = `<button class="upill" data-u="restart">${icon('refresh', 13)}Restart to update</button>`;
     el.innerHTML = html;
     RG.$$('[data-u]', el).forEach((b) => b.addEventListener('click', () => RG.updateAction(b.dataset.u)));
   };
@@ -353,6 +354,7 @@
     if (S.update && S.update.rolledBack) RG.toast(`Update ${S.update.rolledBack} didn't start correctly, so ReelGrab went back to ${S.version}.`, 'err');
     api.onEngineLog(async () => { S.versions = await api.engineVersions(); RG.renderEngineCard(); });
     api.onOpenUrl((u) => { RG.go('download'); RG.pages.download.analyze(u); });
+    api.onToast((t) => RG.toast(t.msg, t.kind || 'ok'));
     if (!S.engine.ready) RG.showSetup();
     else {
       api.engineVersions().then((v) => { S.versions = v; RG.renderEngineCard(); });
